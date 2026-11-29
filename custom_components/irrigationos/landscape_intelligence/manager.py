@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import Lock
 from dataclasses import replace
 from datetime import datetime
 from typing import Any
@@ -55,6 +56,7 @@ class LandscapeIntelligenceManager:
             STORE_VERSION,
             f"irrigationos.{entry_id}.landscape_intelligence",
         )
+        self._rename_lock = Lock()
         self._zones: tuple[CommissionedZoneProfile, ...] = ()
         self._deactivated_zones: tuple[DeactivatedCommissionedZone, ...] = ()
         self._delivery_profiles: tuple[WaterDeliveryProfile, ...] = ()
@@ -237,14 +239,15 @@ class LandscapeIntelligenceManager:
         name = display_name.strip()
         if not name or len(name) > 100 or not name.isprintable():
             raise ValueError("display name must contain 1 to 100 printable characters")
-        profile = self.get_zone(property_id, zone_id)
-        if profile is None or profile.display_name != expected_name:
-            return False
-        if self.last_persistence_error is not None:
-            return False
-        if name == profile.display_name:
-            return True
-        return await self.async_update_zone(replace(profile, display_name=name))
+        async with self._rename_lock:
+            profile = self.get_zone(property_id, zone_id)
+            if profile is None or profile.display_name != expected_name:
+                return False
+            if self.last_persistence_error is not None:
+                return False
+            if name == profile.display_name:
+                return True
+            return await self.async_update_zone(replace(profile, display_name=name))
 
     async def async_upsert_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably add or update one mapped onboarding result."""
