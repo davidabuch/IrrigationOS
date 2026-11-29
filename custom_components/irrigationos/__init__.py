@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 import voluptuous as vol
+from aiohttp import web
+from homeassistant.components.http import HomeAssistantView
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
@@ -41,6 +44,9 @@ from .unattended_canary import (
     async_authorize_unattended_canary,
     async_run_unattended_canary,
 )
+
+if TYPE_CHECKING:
+    from .landscape_intelligence.manager import LandscapeIntelligenceManager
 
 type IrrigationOSConfigEntry = ConfigEntry[IrrigationOSCoordinator]
 
@@ -147,6 +153,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: IrrigationOSConfigEntry)
     await coordinator.async_start_health_monitoring()
     entry.runtime_data = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    if not hass.data.get(f"{DOMAIN}_commissioning_view_registered"):
+        hass.http.register_view(CommissioningNamesView())
+        hass.data[f"{DOMAIN}_commissioning_view_registered"] = True
     _async_register_supervised_operation_service(hass)
     _async_register_unattended_canary_services(hass)
     return True
@@ -360,3 +369,65 @@ def _migrate_global_entity_ids(
             old_entity_id,
             new_entity_id=new_entity_id,
         )
+
+
+class CommissioningNamesView(HomeAssistantView):
+    """Authenticated, descriptive-only commissioning interface."""
+
+    url = "/api/irrigationos/commissioning/names"
+    name = "api:irrigationos:commissioning:names"
+    requires_auth = True
+
+    @staticmethod
+    def _manager(request: web.Request) -> LandscapeIntelligenceManager:
+        hass = request.app["hass"]
+        entries = [
+            entry for entry in hass.config_entries.async_entries(DOMAIN)
+            if isinstance(getattr(entry, "runtime_data", None), IrrigationOSCoordinator)
+        ]
+        if len(entries) != 1:
+            raise web.HTTPServiceUnavailable()
+        return entries[0].runtime_data.landscape_intelligence
+
+    async def get(self, request: web.Request) -> web.Response:
+        if not request["hass_user"].is_admin:
+            raise web.HTTPForbidden()
+        manager = self._manager(request)
+        return self.json({
+            "zones": [
+                {
+                    "property_id": zone.identity.property_id,
+                    "zone_id": zone.identity.zone_id,
+                    "controller_slot": zone.identity.controller_slot,
+                    "area_slot": zone.identity.area_slot,
+                    "display_name": zone.display_name,
+                }
+                for zone in manager.commissioned_zones
+            ]
+        })
+
+    async def post(self, request: web.Request) -> web.Response:
+        if not request["hass_user"].is_admin:
+            raise web.HTTPForbidden()
+        try:
+            data = await request.json()
+        except (ValueError, TypeError) as err:
+            raise web.HTTPBadRequest() from err
+        keys = {"property_id", "zone_id", "expected_name", "display_name"}
+        if (
+            not isinstance(data, dict)
+            or set(data) != keys
+            or any(not isinstance(data[key], str) for key in keys)
+        ):
+            raise web.HTTPBadRequest()
+        manager = self._manager(request)
+        try:
+            saved = await manager.async_rename_zone(**data)
+        except ValueError as err:
+            raise web.HTTPBadRequest() from err
+        if not saved:
+            raise web.HTTPConflict()
+        zone = manager.get_zone(data["property_id"], data["zone_id"])
+        if zone is None:
+            raise web.HTTPConflict()
+        return self.json({"display_name": zone.display_name})
