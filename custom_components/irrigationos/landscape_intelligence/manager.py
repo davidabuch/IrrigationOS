@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -221,6 +222,29 @@ class LandscapeIntelligenceManager:
             return False
         zones = tuple(profile if _key(zone) == key else zone for zone in self._zones)
         return await self._async_save(zones, self._deactivated_zones)
+
+    async def async_rename_zone(
+        self,
+        property_id: str,
+        zone_id: str,
+        *,
+        expected_name: str,
+        display_name: str,
+    ) -> bool:
+        """Persist a descriptive edit without changing identity or evidence."""
+        if not isinstance(display_name, str):
+            raise ValueError("display name must be text")
+        name = display_name.strip()
+        if not name or len(name) > 100 or not name.isprintable():
+            raise ValueError("display name must contain 1 to 100 printable characters")
+        profile = self.get_zone(property_id, zone_id)
+        if profile is None or profile.display_name != expected_name:
+            return False
+        if self.last_persistence_error is not None:
+            return False
+        if name == profile.display_name:
+            return True
+        return await self.async_update_zone(replace(profile, display_name=name))
 
     async def async_upsert_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably add or update one mapped onboarding result."""
