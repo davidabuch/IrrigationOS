@@ -254,7 +254,9 @@ class LandscapeIntelligenceManager:
                 replace(zone, display_name=name) if _key(zone) == _key(profile) else zone
                 for zone in self._zones
             )
-            return await self._async_save(zones, self._deactivated_zones)
+            return await self._async_save(
+                zones, self._deactivated_zones, descriptive_only=True
+            )
 
     async def async_upsert_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably add or update one mapped onboarding result."""
@@ -484,6 +486,7 @@ class LandscapeIntelligenceManager:
         *,
         delivery_profiles: tuple[WaterDeliveryProfile, ...] | None = None,
         photo_evidence: tuple[PhotoEvidence, ...] | None = None,
+        descriptive_only: bool = False,
     ) -> bool:
         profiles = self._delivery_profiles if delivery_profiles is None else delivery_profiles
         photos = self._photo_evidence if photo_evidence is None else photo_evidence
@@ -517,8 +520,9 @@ class LandscapeIntelligenceManager:
         self._photo_evidence = tuple(
             sorted(photos, key=lambda photo: (photo.captured_at, photo.evidence_id))
         )
-        self._refresh_factor_resolutions()
-        self._baseline_scaling = {}
+        if not descriptive_only:
+            self._refresh_factor_resolutions()
+            self._baseline_scaling = {}
         self.last_persistence_error = None
         return True
 
