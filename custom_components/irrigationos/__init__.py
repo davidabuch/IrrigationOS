@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import voluptuous as vol
@@ -27,6 +28,8 @@ from .const import (
 )
 from .controllers import ControllerIdentityRegistry
 from .coordinator import IrrigationOSCoordinator
+from .landscape_intelligence.commissioning import CanonicalZoneIdentity, ZoneDemandSourceMode
+from .landscape_intelligence.onboarding import ZoneOnboardingRequest, map_zone_onboarding
 from .migration import build_v040_migration
 from .realtime import RealtimeObservationManager, async_delete_cloudhook
 from .supervised_operation import (
@@ -155,6 +158,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: IrrigationOSConfigEntry)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     if not hass.data.get(f"{DOMAIN}_commissioning_view_registered"):
         hass.http.register_view(CommissioningNamesView())
+        hass.http.register_view(CommissioningCreateView())
         hass.data[f"{DOMAIN}_commissioning_view_registered"] = True
     _async_register_supervised_operation_service(hass)
     _async_register_unattended_canary_services(hass)
@@ -431,3 +435,73 @@ class CommissioningNamesView(HomeAssistantView):
         if zone is None:
             raise web.HTTPConflict()
         return self.json({"display_name": zone.display_name})
+
+
+class CommissioningCreateView(HomeAssistantView):
+    """Create an empty advisory profile for an eligible physical zone."""
+
+    url = "/api/irrigationos/commissioning/create"
+    name = "api:irrigationos:commissioning:create"
+    requires_auth = True
+
+    async def post(self, request: web.Request) -> web.Response:
+        if not request["hass_user"].is_admin:
+            raise web.HTTPForbidden()
+        try:
+            data = await request.json()
+        except (ValueError, TypeError) as err:
+            raise web.HTTPBadRequest() from err
+        if not isinstance(data, dict) or set(data) != {"area_slot", "display_name"}:
+            raise web.HTTPBadRequest()
+        slot = data["area_slot"]
+        name = data["display_name"]
+        if (
+            type(slot) is not int
+            or slot < 1
+            or not isinstance(name, str)
+            or not name.strip()
+            or len(name.strip()) > 100
+            or not name.strip().isprintable()
+        ):
+            raise web.HTTPBadRequest()
+        hass = request.app["hass"]
+        entries = [
+            entry for entry in hass.config_entries.async_entries(DOMAIN)
+            if isinstance(getattr(entry, "runtime_data", None), IrrigationOSCoordinator)
+        ]
+        if len(entries) != 1:
+            raise web.HTTPServiceUnavailable()
+        coordinator = entries[0].runtime_data
+        if (
+            not coordinator.last_update_success
+            or coordinator.data is None
+            or len(coordinator.data.controllers) != 1
+        ):
+            raise web.HTTPServiceUnavailable()
+        matches = [
+            area for area in coordinator.data.controllers[0].areas
+            if area.slot_number == slot
+            and area.configured
+            and area.enabled
+            and area.binding is not None
+        ]
+        if len(matches) != 1:
+            raise web.HTTPBadRequest()
+        profile = map_zone_onboarding(
+            ZoneOnboardingRequest(
+                identity=CanonicalZoneIdentity("property.primary", f"zone.{slot}", 1, slot),
+                display_name=name.strip(),
+                mode=ZoneDemandSourceMode.UNRESOLVED,
+                observed_at=datetime.now(UTC),
+            )
+        )
+        manager = coordinator.landscape_intelligence
+        if not await manager.async_create_unresolved_zone(profile):
+            raise web.HTTPConflict()
+        return self.json({
+            "property_id": profile.identity.property_id,
+            "zone_id": profile.identity.zone_id,
+            "controller_slot": 1,
+            "area_slot": slot,
+            "display_name": profile.display_name,
+        })
