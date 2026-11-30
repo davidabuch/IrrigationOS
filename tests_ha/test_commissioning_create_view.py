@@ -27,10 +27,12 @@ def _request(monkeypatch, payload, *, admin=True, enabled=True, configured=True,
     ))
 
     class Request(dict):
-        app = {"hass": hass}
-        json = AsyncMock(return_value=payload)
+        def __init__(self):
+            super().__init__(hass_user=SimpleNamespace(is_admin=admin))
+            self.app = {"hass": hass}
+            self.json = AsyncMock(return_value=payload)
 
-    return Request(hass_user=SimpleNamespace(is_admin=admin)), manager
+    return Request(), manager
 
 
 @pytest.mark.parametrize("payload", [
