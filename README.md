@@ -4,6 +4,8 @@ IrrigationOS is an intelligent, explainable irrigation operating system for Home
 
 ## Current release
 
+**v1.0.69 — Descriptive zone name commissioning.** Authenticated name edits preserve zone identity and scientific evidence.
+
 **v1.0.68 — Guided-Observation Active Identification UX**
 
 The current release:

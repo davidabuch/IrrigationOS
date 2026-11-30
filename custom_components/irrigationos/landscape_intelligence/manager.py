@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from asyncio import Lock
+from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
@@ -54,6 +56,7 @@ class LandscapeIntelligenceManager:
             STORE_VERSION,
             f"irrigationos.{entry_id}.landscape_intelligence",
         )
+        self._write_lock = Lock()
         self._zones: tuple[CommissionedZoneProfile, ...] = ()
         self._deactivated_zones: tuple[DeactivatedCommissionedZone, ...] = ()
         self._delivery_profiles: tuple[WaterDeliveryProfile, ...] = ()
@@ -132,14 +135,15 @@ class LandscapeIntelligenceManager:
 
     async def async_add_photo_evidence(self, photos: tuple[PhotoEvidence, ...]) -> bool:
         """Persist new opaque photo references before publishing them in memory."""
-        existing = {photo.evidence_id for photo in self._photo_evidence}
-        if not photos or any(photo.evidence_id in existing for photo in photos):
-            return False
-        return await self._async_save(
-            self._zones,
-            self._deactivated_zones,
-            photo_evidence=(*self._photo_evidence, *photos),
-        )
+        async with self._write_lock:
+            existing = {photo.evidence_id for photo in self._photo_evidence}
+            if not photos or any(photo.evidence_id in existing for photo in photos):
+                return False
+            return await self._async_save(
+                self._zones,
+                self._deactivated_zones,
+                photo_evidence=(*self._photo_evidence, *photos),
+            )
 
     def get_delivery_profile(self, profile_id: str) -> WaterDeliveryProfile | None:
         """Return one canonical delivery profile."""
@@ -210,17 +214,49 @@ class LandscapeIntelligenceManager:
 
     async def async_add_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably add a new canonical zone before exposing it in memory."""
-        if self.get_zone(profile.identity.property_id, profile.identity.zone_id) is not None:
-            return False
-        return await self._async_save((*self._zones, profile), self._deactivated_zones)
+        async with self._write_lock:
+            if self.get_zone(profile.identity.property_id, profile.identity.zone_id) is not None:
+                return False
+            return await self._async_save((*self._zones, profile), self._deactivated_zones)
 
     async def async_update_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably replace one profile with the same immutable canonical identity."""
-        key = _key(profile)
-        if self.get_zone(*key) is None:
-            return False
-        zones = tuple(profile if _key(zone) == key else zone for zone in self._zones)
-        return await self._async_save(zones, self._deactivated_zones)
+        async with self._write_lock:
+            key = _key(profile)
+            if self.get_zone(*key) is None:
+                return False
+            zones = tuple(profile if _key(zone) == key else zone for zone in self._zones)
+            return await self._async_save(zones, self._deactivated_zones)
+
+    async def async_rename_zone(
+        self,
+        property_id: str,
+        zone_id: str,
+        *,
+        expected_name: str,
+        display_name: str,
+    ) -> bool:
+        """Persist a descriptive edit without changing identity or evidence."""
+        if not isinstance(display_name, str):
+            raise ValueError("display name must be text")
+        name = display_name.strip()
+        if not name or len(name) > 100 or not name.isprintable():
+            raise ValueError("display name must contain 1 to 100 printable characters")
+        async with self._write_lock:
+            profile = self.get_zone(property_id, zone_id)
+            if profile is None or profile.display_name != expected_name:
+                return False
+            if self.last_persistence_error is not None:
+                return False
+            if name == profile.display_name:
+                return True
+            zones = tuple(
+                replace(zone, display_name=name) if _key(zone) == _key(profile) else zone
+                for zone in self._zones
+            )
+            return await self._async_save(
+                zones, self._deactivated_zones, descriptive_only=True
+            )
 
     async def async_upsert_zone(self, profile: CommissionedZoneProfile) -> bool:
         """Durably add or update one mapped onboarding result."""
@@ -237,18 +273,19 @@ class LandscapeIntelligenceManager:
         effective_at: datetime,
     ) -> bool:
         """Atomically retire one active setup while preserving its physical zone."""
+        async with self._write_lock:
 
-        profile = self.get_zone(property_id, zone_id)
-        if profile is None or zone_setup_is_unresolved(profile):
-            return False
-        candidate = recommission_zone(
-            profile,
-            event_id=event_id,
-            effective_at=effective_at,
-        )
-        key = _key(profile)
-        zones = tuple(candidate if _key(item) == key else item for item in self._zones)
-        return await self._async_save(zones, self._deactivated_zones)
+            profile = self.get_zone(property_id, zone_id)
+            if profile is None or zone_setup_is_unresolved(profile):
+                return False
+            candidate = recommission_zone(
+                profile,
+                event_id=event_id,
+                effective_at=effective_at,
+            )
+            key = _key(profile)
+            zones = tuple(candidate if _key(item) == key else item for item in self._zones)
+            return await self._async_save(zones, self._deactivated_zones)
 
     async def async_update_zone_and_delivery_profile(
         self,
@@ -256,20 +293,21 @@ class LandscapeIntelligenceManager:
         delivery_profile: WaterDeliveryProfile,
     ) -> bool:
         """Persist linked zone and delivery evidence atomically before publication."""
-        key = _key(zone)
-        if self.get_zone(*key) is None:
-            return False
-        zones = tuple(zone if _key(item) == key else item for item in self._zones)
-        profiles = tuple(
-            item
-            for item in self._delivery_profiles
-            if item.profile_id != delivery_profile.profile_id
-        )
-        return await self._async_save(
-            zones,
-            self._deactivated_zones,
-            delivery_profiles=(*profiles, delivery_profile),
-        )
+        async with self._write_lock:
+            key = _key(zone)
+            if self.get_zone(*key) is None:
+                return False
+            zones = tuple(zone if _key(item) == key else item for item in self._zones)
+            profiles = tuple(
+                item
+                for item in self._delivery_profiles
+                if item.profile_id != delivery_profile.profile_id
+            )
+            return await self._async_save(
+                zones,
+                self._deactivated_zones,
+                delivery_profiles=(*profiles, delivery_profile),
+            )
 
     async def async_add_zone_and_delivery_profile(
         self,
@@ -277,18 +315,19 @@ class LandscapeIntelligenceManager:
         delivery_profile: WaterDeliveryProfile,
     ) -> bool:
         """Atomically persist a new zone and linked delivery evidence before publication."""
-        if self.get_zone(zone.identity.property_id, zone.identity.zone_id) is not None:
-            return False
-        if any(
-            item.profile_id == delivery_profile.profile_id
-            for item in self._delivery_profiles
-        ):
-            return False
-        return await self._async_save(
-            (*self._zones, zone),
-            self._deactivated_zones,
-            delivery_profiles=(*self._delivery_profiles, delivery_profile),
-        )
+        async with self._write_lock:
+            if self.get_zone(zone.identity.property_id, zone.identity.zone_id) is not None:
+                return False
+            if any(
+                item.profile_id == delivery_profile.profile_id
+                for item in self._delivery_profiles
+            ):
+                return False
+            return await self._async_save(
+                (*self._zones, zone),
+                self._deactivated_zones,
+                delivery_profiles=(*self._delivery_profiles, delivery_profile),
+            )
 
     async def async_deactivate_zone(
         self,
@@ -299,18 +338,19 @@ class LandscapeIntelligenceManager:
         reason: str,
     ) -> bool:
         """Deactivate a non-legacy zone while retaining its complete evidence."""
-        key = (property_id, zone_id)
-        if key == _ZONE1_KEY:
-            return False
-        profile = self.get_zone(*key)
-        if profile is None:
-            return False
-        tombstone = DeactivatedCommissionedZone(profile, deactivated_at, reason)
-        zones = tuple(zone for zone in self._zones if _key(zone) != key)
-        tombstones = tuple(
-            item for item in self._deactivated_zones if _key(item.profile) != key
-        )
-        return await self._async_save(zones, (*tombstones, tombstone))
+        async with self._write_lock:
+            key = (property_id, zone_id)
+            if key == _ZONE1_KEY:
+                return False
+            profile = self.get_zone(*key)
+            if profile is None:
+                return False
+            tombstone = DeactivatedCommissionedZone(profile, deactivated_at, reason)
+            zones = tuple(zone for zone in self._zones if _key(zone) != key)
+            tombstones = tuple(
+                item for item in self._deactivated_zones if _key(item.profile) != key
+            )
+            return await self._async_save(zones, (*tombstones, tombstone))
 
     def compact_summary(self, area_slot: int) -> dict[str, Any] | None:
         """Return Recorder-safe summary data without longitudinal history."""
@@ -446,6 +486,7 @@ class LandscapeIntelligenceManager:
         *,
         delivery_profiles: tuple[WaterDeliveryProfile, ...] | None = None,
         photo_evidence: tuple[PhotoEvidence, ...] | None = None,
+        descriptive_only: bool = False,
     ) -> bool:
         profiles = self._delivery_profiles if delivery_profiles is None else delivery_profiles
         photos = self._photo_evidence if photo_evidence is None else photo_evidence
@@ -479,8 +520,9 @@ class LandscapeIntelligenceManager:
         self._photo_evidence = tuple(
             sorted(photos, key=lambda photo: (photo.captured_at, photo.evidence_id))
         )
-        self._refresh_factor_resolutions()
-        self._baseline_scaling = {}
+        if not descriptive_only:
+            self._refresh_factor_resolutions()
+            self._baseline_scaling = {}
         self.last_persistence_error = None
         return True
 
