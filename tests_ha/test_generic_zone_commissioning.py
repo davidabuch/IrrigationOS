@@ -1806,3 +1806,68 @@ def test_commissioning_optional_numeric_forms_serialize_for_ha(schema: Any) -> N
     )
 
     assert serialized_schema
+
+
+@pytest.mark.asyncio
+async def test_descriptive_rename_preserves_evidence_and_restores(
+    hass: HomeAssistant,
+) -> None:
+    manager = LandscapeIntelligenceManager(hass, "rename")
+    store = _Store(None)
+    manager._store = store  # type: ignore[assignment]
+    await manager.async_initialize(initial_observed_at=NOW)
+    original = manager.get_zone("property.primary", "zone.1")
+    assert original is not None
+    assert await manager.async_rename_zone(
+        "property.primary", "zone.1",
+        expected_name=original.display_name, display_name="  Front garden  ",
+    )
+    assert manager.get_zone("property.primary", "zone.1") == replace(
+        original, display_name="Front garden"
+    )
+    assert not await manager.async_rename_zone(
+        "property.primary", "zone.1",
+        expected_name=original.display_name, display_name="Stale edit",
+    )
+    restored = LandscapeIntelligenceManager(hass, "rename")
+    restored._store = store  # type: ignore[assignment]
+    await restored.async_initialize(initial_observed_at=NOW)
+    assert restored.get_zone("property.primary", "zone.1") == replace(
+        original, display_name="Front garden"
+    )
+    store.fail_save = True
+    assert not await restored.async_rename_zone(
+        "property.primary", "zone.1",
+        expected_name="Front garden", display_name="Failed edit",
+    )
+    assert restored.get_zone("property.primary", "zone.1") == replace(
+        original, display_name="Front garden"
+    )
+
+
+@pytest.mark.asyncio
+async def test_descriptive_rename_rejects_invalid_and_concurrent_stale_edits(
+    hass: HomeAssistant,
+) -> None:
+    manager = LandscapeIntelligenceManager(hass, "rename-concurrent")
+    manager._store = _Store(None)  # type: ignore[assignment]
+    await manager.async_initialize(initial_observed_at=NOW)
+    original = manager.get_zone("property.primary", "zone.1")
+    assert original is not None
+    for invalid in (" ", "x" * 101, "bad\\nname".replace("\\n", "\n")):
+        with pytest.raises(ValueError):
+            await manager.async_rename_zone(
+                "property.primary", "zone.1",
+                expected_name=original.display_name, display_name=invalid,
+            )
+    results = await asyncio.gather(
+        manager.async_rename_zone(
+            "property.primary", "zone.1",
+            expected_name=original.display_name, display_name="First",
+        ),
+        manager.async_rename_zone(
+            "property.primary", "zone.1",
+            expected_name=original.display_name, display_name="Second",
+        ),
+    )
+    assert results == [True, False]
