@@ -242,7 +242,7 @@ class LandscapeIntelligenceManager:
         name = display_name.strip()
         if not name or len(name) > 100 or not name.isprintable():
             raise ValueError("display name must contain 1 to 100 printable characters")
-        async with self._rename_lock:
+        async with self._write_lock:
             profile = self.get_zone(property_id, zone_id)
             if profile is None or profile.display_name != expected_name:
                 return False
