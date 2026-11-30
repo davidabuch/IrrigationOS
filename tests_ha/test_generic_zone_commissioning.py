@@ -1818,10 +1818,14 @@ async def test_descriptive_rename_preserves_evidence_and_restores(
     await manager.async_initialize(initial_observed_at=NOW)
     original = manager.get_zone("property.primary", "zone.1")
     assert original is not None
+    scaling = manager._baseline_scaling
+    factors = manager._factor_resolutions
     assert await manager.async_rename_zone(
         "property.primary", "zone.1",
         expected_name=original.display_name, display_name="  Front garden  ",
     )
+    assert manager._baseline_scaling is scaling
+    assert manager._factor_resolutions is factors
     assert manager.get_zone("property.primary", "zone.1") == replace(
         original, display_name="Front garden"
     )
