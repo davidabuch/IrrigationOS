@@ -812,9 +812,10 @@ def _validate_claim_value(
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("claim requires a numeric value")
         _validate_numeric_against_contract(value, contract)
-    elif contract.value_kind is ClaimValueKind.ENUM:
-        if contract.enum_type is None or not isinstance(value, contract.enum_type):
-            raise ValueError("claim requires the canonical enum for its field contract")
+    elif contract.value_kind is ClaimValueKind.ENUM and (
+        contract.enum_type is None or not isinstance(value, contract.enum_type)
+    ):
+        raise ValueError("claim requires the canonical enum for its field contract")
 
 
 @dataclass(frozen=True, slots=True)
