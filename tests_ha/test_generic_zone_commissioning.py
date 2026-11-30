@@ -1875,3 +1875,39 @@ async def test_descriptive_rename_rejects_invalid_and_concurrent_stale_edits(
         ),
     )
     assert results == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_create_unresolved_zone_is_atomic(hass: HomeAssistant) -> None:
+    """Concurrent creation cannot duplicate a physical binding or grant authority."""
+    manager = LandscapeIntelligenceManager(hass, "create-unresolved")
+    store = _Store(None)
+    manager._store = store  # type: ignore[assignment]
+    await manager.async_initialize(initial_observed_at=NOW)
+    profile = map_zone_onboarding(
+        ZoneOnboardingRequest(
+            identity=CanonicalZoneIdentity("property.primary", "zone.4", 1, 4),
+            display_name="Zone 4",
+            mode=ZoneDemandSourceMode.UNRESOLVED,
+            observed_at=NOW,
+        )
+    )
+    alias = replace(
+        profile,
+        identity=CanonicalZoneIdentity("property.primary", "zone.alias", 1, 4),
+    )
+    results = await asyncio.gather(
+        manager.async_create_unresolved_zone(profile),
+        manager.async_create_unresolved_zone(alias),
+    )
+    assert sorted(results) == [False, True]
+    saved = manager.get_zone_by_slots(1, 4)
+    assert saved is not None
+    assert zone_setup_is_unresolved(saved)
+    assert not saved.execution_authorized
+    assert not saved.live_control_authorized
+    assert not await manager.async_create_unresolved_zone(saved)
+    restored = LandscapeIntelligenceManager(hass, "create-unresolved-restored")
+    restored._store = store  # type: ignore[assignment]
+    await restored.async_initialize(initial_observed_at=NOW)
+    assert restored.get_zone_by_slots(1, 4) == saved
