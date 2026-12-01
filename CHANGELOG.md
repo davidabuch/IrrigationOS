@@ -1,3 +1,10 @@
+## [1.0.70] - 2026-11-30
+
+### Added
+
+- Authenticated create-only unresolved zone commissioning for enabled, uniquely bound zones.
+- Existing profiles and watering authorization remain protected.
+
 ## [1.0.67] - 2026-08-30
 
 ### Fixed
