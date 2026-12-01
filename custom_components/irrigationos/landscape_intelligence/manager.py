@@ -228,6 +228,35 @@ class LandscapeIntelligenceManager:
             zones = tuple(profile if _key(zone) == key else zone for zone in self._zones)
             return await self._async_save(zones, self._deactivated_zones)
 
+    async def async_create_unresolved_zone(
+        self, profile: CommissionedZoneProfile
+    ) -> bool:
+        """Create a new unresolved profile without replacing existing evidence."""
+        async with self._write_lock:
+            identity = profile.identity
+            if self.last_persistence_error is not None:
+                return False
+            if self.get_zone(identity.property_id, identity.zone_id) is not None:
+                return False
+            if any(
+                zone.identity.controller_slot == identity.controller_slot
+                and zone.identity.area_slot == identity.area_slot
+                for zone in self._zones
+            ):
+                return False
+            if any(
+                _key(item.profile) == _key(profile)
+                or (
+                    item.profile.identity.controller_slot == identity.controller_slot
+                    and item.profile.identity.area_slot == identity.area_slot
+                )
+                for item in self._deactivated_zones
+            ):
+                return False
+            if not zone_setup_is_unresolved(profile):
+                return False
+            return await self._async_save((*self._zones, profile), self._deactivated_zones)
+
     async def async_rename_zone(
         self,
         property_id: str,
